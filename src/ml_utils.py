@@ -85,11 +85,11 @@ FEATURE_DECISIONS = pd.DataFrame(
         ("annual_income", "Exclude",
          "Equals monthly_income x 12 in all 20,000 records (dataset-specific redundancy). "
          "monthly_income is retained."),
-        ("grade_subgrade", "Exclude (supervisor confirmed)",
+        ("grade_subgrade", "Exclude (not matched for sri lanka from research)",
          "Grade / sub-grade removed from the modelling feature set. "
          "The raw dataset is preserved unchanged."),
         ("installment_to_monthly_income_ratio", "Retain for experiments",
-         "Supervisor confirmed (7 Dec 2026): evaluate with the other models."),
+         "evaluate with the other models."),
         ("credit_utilisation_ratio", "Retain for experiments",
          "Supervisor confirmed (7 Dec 2026): evaluate with the other models."),
         ("loan_to_income_ratio", "Exclude",
