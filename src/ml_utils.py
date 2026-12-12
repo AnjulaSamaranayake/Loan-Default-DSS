@@ -20,10 +20,11 @@ import numpy as np
 import pandas as pd
 from imblearn.over_sampling import SMOTENC
 from imblearn.pipeline import Pipeline as ImbPipeline
-from sklearn.base import clone
+from sklearn.base import BaseEstimator, ClassifierMixin, clone
 from sklearn.compose import ColumnTransformer
 from sklearn.metrics import (
     accuracy_score,
+    average_precision_score,
     f1_score,
     precision_score,
     recall_score,
@@ -301,6 +302,51 @@ def compare_feature_names(names_a, names_b) -> dict[str, list[str]]:
     }
 
 
+class DefaultPositiveClassifier(ClassifierMixin, BaseEstimator):
+    """Generic wrapper that treats DEFAULT_CLASS (0) as internal positive class (1).
+
+    Used for gradient-boosted estimators (e.g. XGBoost, LightGBM) whose
+    ``scale_pos_weight`` parameter weights internal class 1, while keeping
+    external labels and ``classes_`` as ``[0, 1]`` (0 = default, 1 = repaid).
+    """
+
+    def __init__(
+        self,
+        estimator_cls=None,
+        estimator_params=None,
+        imbalance_strategy: str = "baseline",
+    ):
+        self.estimator_cls = estimator_cls
+        self.estimator_params = estimator_params
+        self.imbalance_strategy = imbalance_strategy
+
+    def fit(self, X, y):
+        y = np.asarray(y)
+        y_internal = (y == DEFAULT_CLASS).astype(int)
+
+        if self.imbalance_strategy == "class_weighted":
+            n_default = np.sum(y == DEFAULT_CLASS)
+            n_repaid = np.sum(y != DEFAULT_CLASS)
+            self.scale_pos_weight_ = float(n_repaid / n_default)
+        else:
+            self.scale_pos_weight_ = 1.0
+
+        params = dict(self.estimator_params or {})
+        params["scale_pos_weight"] = self.scale_pos_weight_
+        self.model_ = self.estimator_cls(**params)
+        self.model_.fit(X, y_internal)
+        self.classes_ = np.array([0, 1])
+        return self
+
+    def predict_proba(self, X):
+        internal_proba = self.model_.predict_proba(X)
+        return np.column_stack([internal_proba[:, 1], internal_proba[:, 0]])
+
+    def predict(self, X):
+        internal_pred = self.model_.predict(X)
+        return np.where(internal_pred == 1, 0, 1)
+
+
 # --------------------------------------------------------------------------- #
 # 4. Default-class evaluation (class 0 = positive class)
 # --------------------------------------------------------------------------- #
@@ -310,6 +356,7 @@ METRIC_COLUMNS = [
     "Default_Recall",
     "Default_F1",
     "Default_ROC_AUC",
+    "Default_PR_AUC",
 ]
 
 
@@ -332,6 +379,7 @@ def evaluate_predictions(y_true, y_pred, p_default) -> dict:
         "Default_Recall": recall_score(y_true, y_pred, pos_label=DEFAULT_CLASS, zero_division=0),
         "Default_F1": f1_score(y_true, y_pred, pos_label=DEFAULT_CLASS, zero_division=0),
         "Default_ROC_AUC": roc_auc_score(y_default, p_default),
+        "Default_PR_AUC": average_precision_score(y_default, p_default),
         # Confusion counts, default as the positive class
         "Defaults_Caught": int((pred_default & true_default).sum()),
         "Defaults_Missed": int((~pred_default & true_default).sum()),
@@ -380,6 +428,14 @@ def describe_hyperparameters(pipeline) -> str:
     params["model"] = type(model).__name__
     params.update({k: v for k, v in model.get_params().items()
                    if isinstance(v, (int, float, str, bool, type(None)))})
+    if isinstance(model, DefaultPositiveClassifier):
+        if model.estimator_cls is not None:
+            params["wrapped_estimator"] = model.estimator_cls.__name__
+        if model.estimator_params:
+            params.update({k: v for k, v in model.estimator_params.items()
+                           if isinstance(v, (int, float, str, bool, type(None)))})
+    if hasattr(model, "scale_pos_weight_"):
+        params["scale_pos_weight"] = model.scale_pos_weight_
     if "smotenc" in pipeline.named_steps:
         s = pipeline.named_steps["smotenc"]
         params["sampler"] = {"name": "SMOTENC", "k_neighbors": s.k_neighbors,
